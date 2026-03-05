@@ -6,6 +6,7 @@ import { CanvasAccessory } from './platformAccessory';
 
 import axios from 'axios';
 import axiosRetry from 'axios-retry';
+import { CognitoIdentityProviderClient, InitiateAuthCommand } from '@aws-sdk/client-cognito-identity-provider';
 
 axiosRetry(axios, { retries: 5, retryDelay: axiosRetry.exponentialDelay});
 
@@ -15,8 +16,8 @@ axiosRetry(axios, { retries: 5, retryDelay: axiosRetry.exponentialDelay});
  * parse the user config and discover/register accessories with Homebridge.
  */
 export class CanvasPlatform implements DynamicPlatformPlugin {
-  public readonly Service = this.api.hap.Service;
-  public readonly Characteristic = this.api.hap.Characteristic;
+  public readonly Service: API['hap']['Service'];
+  public readonly Characteristic: API['hap']['Characteristic'];
 
   // this is used to track restored cached accessories
   public readonly accessories: PlatformAccessory[] = [];
@@ -30,6 +31,9 @@ export class CanvasPlatform implements DynamicPlatformPlugin {
     public readonly config: PlatformConfig,
     public readonly api: API,
   ) {
+    this.Service = this.api.hap.Service;
+    this.Characteristic = this.api.hap.Characteristic;
+
     this.log.debug('Finished initializing platform:', this.config.platform);
 
     this.getRandom = this.memoizeTimeout(this.getRandomDirect, 60000);
@@ -61,24 +65,31 @@ export class CanvasPlatform implements DynamicPlatformPlugin {
   }
 
   /**
-   * Promise to refresh auth token from a new auth request
+   * Promise to refresh auth token from a new auth request using AWS Cognito
    */
   async refreshToken(): Promise<string> {
     try {
-      const options = {
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
+      const client = new CognitoIdentityProviderClient({ region: 'eu-west-1' });
+      
+      const command = new InitiateAuthCommand({
+        ClientId: '487bd4kvb1fnop6mbgk8gu5ibf',
+        AuthFlow: 'USER_PASSWORD_AUTH',
+        AuthParameters: {
+          USERNAME: this.config.account_email,
+          PASSWORD: this.config.account_password,
         },
-      };
-      const response = await axios.post('https://api.meural.com/v0/authenticate', {
-        username: this.config.account_email,
-        password: this.config.account_password,
-      }, options);
-      this.token = 'Token ' + response.data.token;
-      return this.token;
+      });
+      
+      const response = await client.send(command);
+      
+      if (response.AuthenticationResult && response.AuthenticationResult.AccessToken) {
+        this.token = 'Token ' + response.AuthenticationResult.AccessToken;
+        return this.token;
+      } else {
+        throw new Error('Failed to get Meural API token from Cognito.');
+      }
     } catch (error) {
-      this.log.debug(error.message, error);
+      this.log.error('Authentication error:', error.message);
       return '';
     }
   }
